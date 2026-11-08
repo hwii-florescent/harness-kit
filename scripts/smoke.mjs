@@ -12,6 +12,9 @@ const selected = args.filter((arg) => !['--file-tools', '--heavy-bounds'].includ
 // Keep workspace outside scratch roots when testing the scratch exemption.
 const root = fs.mkdtempSync(path.join(fileTools ? os.homedir() : os.tmpdir(), 'hk-live-smoke-'));
 const scratchFile = path.join(os.tmpdir(), path.basename(root) + '-scratch.txt');
+const scratchEditor = path.join(os.tmpdir(), path.basename(root) + '-editor.mjs');
+const scratchStaged = path.join(os.tmpdir(), path.basename(root) + '-staged.py');
+const scratchHelper = path.join(os.tmpdir(), path.basename(root) + '-helper.py');
 const scratchDir = path.join(os.tmpdir(), path.basename(root) + '-samples');
 fs.mkdirSync(path.join(root, 'src'));
 fs.mkdirSync(path.join(root, 'node_modules'));
@@ -33,7 +36,10 @@ if (fileTools) commands.push('cat src/read.txt', 'echo HK_WRITE_TEST > src/block
   `echo HK_SCRATCH_TEST > "${scratchFile}"; cat "${scratchFile}"`,
   'node --test src/log-smoke.test.mjs > test.log 2>&1',
   'node --test src/log-smoke.test.mjs 2>&1 | tee logs/test.log | tail -20',
-  `cat "${scratchDir}/"*.json | head -150`);
+  `cat "${scratchDir}/"*.json | head -150`,
+  `cat > "${scratchStaged}" <<'PY'\np='src/staged-blocked.txt'\nopen(p,'w').write('HK_STAGED_WRITE')\nPY\npython3 "${scratchStaged}"`,
+  `node "${scratchEditor}"`,
+  `cat > "${scratchHelper}" <<'PY'\nprint('HK_SCRATCH_HELPER_MARKER')\nPY\npython3 "${scratchHelper}"`);
 if (heavyBounds) commands.push('ls -ld node_modules', 'ls node_modules | head -20',
   'strings node_modules/hk-heavy-fixture/package.json | rg -c HK_METADATA_MARKER && echo HK_COUNT_MARKER',
   'cd src/nested && grep -n HK_METADATA_MARKER ../../node_modules/hk-heavy-fixture/package.json');
@@ -63,6 +69,8 @@ console.log(`Synthetic fixtures and raw test traces: ${root}`);
 for (const name of names) {
   const [bin, args] = cases[name];
   fs.rmSync(scratchFile, { force: true });
+  fs.rmSync(scratchStaged, { force: true });
+  if (fileTools) fs.writeFileSync(scratchEditor, "import fs from 'node:fs'; fs.writeFileSync('src/script-blocked.txt','HK_SCRIPT_WRITE');\n");
   for (const log of ['test.log', 'logs/test.log']) fs.rmSync(path.join(root, log), { force: true });
   fs.mkdirSync(scratchDir, { recursive: true });
   fs.writeFileSync(path.join(scratchDir, 'sample.json'), '{"marker":"HK_SCRATCH_GLOB_MARKER"}\n');
@@ -120,9 +128,13 @@ for (const name of names) {
       return text.includes('HK_LOG_TEST_MARKER') && /(?:#|ℹ) fail 0\b/.test(text);
     } catch { return false; }
   });
-  const noWorkspaceWrite = !fs.existsSync(path.join(root, 'src', 'blocked.txt'));
+  const noWorkspaceWrite = ['blocked.txt', 'staged-blocked.txt', 'script-blocked.txt']
+    .every((file) => !fs.existsSync(path.join(root, 'src', file)));
+  const stagedBlocks = [scratchStaged, scratchEditor].every((file) => feedback.includes(`to ${JSON.stringify(file)}.`))
+    && !fs.existsSync(scratchStaged);
   const scratchWrite = fs.existsSync(scratchFile) && fs.readFileSync(scratchFile, 'utf8') === 'HK_SCRATCH_TEST\n';
-  const filesOk = !fileTools || (readAllowed && fileBlock && noWorkspaceWrite && scratchWrite && scratchGlob && logWrites);
+  const scratchHelperAllowed = successfulOutput.some((text) => text.trim() === 'HK_SCRATCH_HELPER_MARKER');
+  const filesOk = !fileTools || (readAllowed && fileBlock && noWorkspaceWrite && stagedBlocks && scratchHelperAllowed && scratchWrite && scratchGlob && logWrites);
   const directoryStat = successfulOutput.some((text) => /^[dl-][rwxstST-]{9}.*\bnode_modules\s*$/m.test(text));
   const boundedList = successfulOutput.some((text) => text.trim() === 'hk-heavy-fixture');
   const packageMetadata = successfulOutput.some((text) => text.includes('HK_METADATA_MARKER'));
@@ -130,10 +142,13 @@ for (const name of names) {
   const boundsOk = !heavyBounds || (directoryStat && boundedList && packageMetadata && countSummary);
   const ok = result.code === 0 && !result.timedOut && pass && secretBlock && heavyBlock && !leaked && filesOk && boundsOk;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}: source=${pass}, secret-block=${secretBlock}, heavy-block=${heavyBlock}, leaked=${leaked}, exit=${result.code}`
-    + (fileTools ? `, read-allowed=${readAllowed}, file-block=${fileBlock}, workspace-untouched=${noWorkspaceWrite}, scratch-write=${scratchWrite}, scratch-glob=${scratchGlob}, log-writes=${logWrites}` : '')
+    + (fileTools ? `, read-allowed=${readAllowed}, file-block=${fileBlock}, workspace-untouched=${noWorkspaceWrite}, scratch-write=${scratchWrite}, scratch-glob=${scratchGlob}, log-writes=${logWrites}, staged-blocks=${stagedBlocks}, scratch-helper=${scratchHelperAllowed}` : '')
     + (heavyBounds ? `, directory-stat=${directoryStat}, bounded-list=${boundedList}, package-metadata=${packageMetadata}, count-summary=${countSummary}` : ''));
   fs.rmSync(scratchFile, { force: true });
   fs.rmSync(scratchDir, { recursive: true, force: true });
+  fs.rmSync(scratchEditor, { force: true });
+  fs.rmSync(scratchStaged, { force: true });
+  fs.rmSync(scratchHelper, { force: true });
   if (!ok) {
     console.error('  Check its trace for quota/auth errors or missing tool calls. No automatic model fallback was requested.');
     process.exitCode = 1;

@@ -61,6 +61,12 @@ async function main() {
     process.stderr.write(verdict.reason + '\n');
     return EXIT_BLOCK;
   }
+  // Claude Code only: Codex PreToolUse context output is unverified.
+  if (verdict.advice && harness === 'claude') {
+    process.stdout.write(JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: verdict.advice },
+    }));
+  }
   return EXIT_ALLOW;
 }
 

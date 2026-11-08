@@ -134,10 +134,11 @@ if (!counts.size) console.log('    none yet — registration is not proof of liv
 for (const harness of [...new Set([...counts.keys()].map((key) => key.split('/')[0]))].sort()) {
   const rows = [...counts].filter(([key]) => key.startsWith(harness + '/'));
   const allowed = counts.get(`${harness}/none`) ?? 0;
-  const blocked = rows.filter(([key]) => !key.endsWith('/none')).reduce((sum, [, n]) => sum + n, 0);
-  const total = allowed + blocked;
+  const advised = counts.get(`${harness}/readNudge`) ?? 0;
+  const blocked = rows.filter(([key]) => !/\/(?:none|readNudge)$/.test(key)).reduce((sum, [, n]) => sum + n, 0);
+  const total = allowed + blocked + advised;
   const rules = rows.filter(([key]) => !key.endsWith('/none')).map(([key, n]) => `${key.split('/')[1]}=${n}`).join(', ');
-  console.log(`    ${harness.padEnd(13)} ${total} decisions, ${blocked} blocked (${(blocked / total * 100).toFixed(2)}%)${rules ? ' — ' + rules : ''}`);
+  console.log(`    ${harness.padEnd(13)} ${total} decisions, ${blocked} blocked (${(blocked / total * 100).toFixed(2)}%), ${advised} advised${rules ? ' — ' + rules : ''}`);
 }
 console.log(dim('    Intervention rate, NOT a false-positive rate. 14-day retention, 1 MiB/day cap; IO failures can undercount.'));
 console.log();

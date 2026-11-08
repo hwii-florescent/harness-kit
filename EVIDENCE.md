@@ -8,7 +8,45 @@ Read alongside [AGENTS.md](./AGENTS.md) (traps) and [SCOPE.md](./SCOPE.md)
 
 ---
 
-## Current verification — 2026-11-05
+## Current verification — 2026-11-05 (scratch-script follow-up)
+
+This follow-up supersedes the test/replay/smoke counts below. No configuration
+or adapter wiring changed; routine reads and build/test log exemptions remain.
+
+- Inspected the active Perch, everything-macos and cross-lidar-demo Pi transcripts.
+  Perch repeatedly staged Python editors with `cat > /tmp/*.py <<'EOF'` and then
+  ran them to modify workspace files. The scratch destination passed, and only
+  inline/interpreter-heredoc source was inspected, not staged script effects.
+  The other sessions also contained legitimate scratch analysis and native writes;
+  not every `cat` or heredoc was a workspace edit.
+- The shared core now inspects scratch-script heredoc bodies and literal scratch
+  script execution, including existing files, stdin redirects and shell helpers.
+  Same-call staged source is reused instead of reading a not-yet-created file;
+  append checks retain the existing prefix. Non-executed text remains data.
+  This remains a heuristic, not a sandbox: indirect imports/eval and unsupported
+  source APIs/shell forms are not exhaustively analysed. Disk inspection is limited
+  to regular scripts of at most 256 KiB, with four shell-analysis layers.
+- `npm test`: **508 passing**. New four-dialect regressions cover staged editors,
+  safe same-call helpers, existing-script execution/appends, interpreter stdin,
+  module/data operands, nested shells and inspection limits. Active diagnostics
+  on all three changed JavaScript files and `git diff --check` passed.
+- Paired replay of **9,554 in-scope records**: **118 → 119 blocks** with HEAD
+  `98b88bd` versus this core. The one added block is a scratch Python exporter
+  writing a non-scratch Downloads file through an unresolved destination variable.
+  Two harmless staged probes caught during development now pass. Final verbose
+  replay: **119 / 9,554 (1.25%)**, **116 fileTools / 3 heavyPath**, 173 transcripts.
+  This is not a measured false-positive rate or Pi transcript coverage.
+- `npm run smoke -- --file-tools --heavy-bounds claude codex pi omp`: **all four
+  passed**, using the existing cheap models and cost limits. Both staged-editor
+  creation and pre-existing scratch-editor execution produce actual hook errors,
+  workspace targets remain absent, and a harmless staged helper executes successfully.
+  Existing read, scratch-write/glob, log and bounded-heavy checks still pass.
+  Final raw traces: `$HOME/hk-live-smoke-tMDkph/` (Pi **1.5.0**; other harness
+  versions unchanged from below). `doctor`: **4 installed / 4 wired**; the single
+  September crash breadcrumb is unchanged.
+- Already-running Pi/omp sessions still need `/reload` to replace cached modules.
+
+## Prior verification — read/log relaxation (2026-11-05)
 
 This update supersedes earlier shell-read enforcement, replay and live-smoke
 snapshots. No guardrail configuration or adapter wiring was changed.

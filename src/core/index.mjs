@@ -53,7 +53,8 @@ export function checkTool(payload, opts = {}) {
           "configuration without the user's permission. User approval alone does not bypass this hook.",
       };
     }
-    return ALLOW;
+    const advice = fileTools.advise(call, config);
+    return advice ? { blocked: false, guardrail: 'readNudge', advice } : ALLOW;
   } catch (error) {
     logCrash('checkTool', error, { tool: payload?.tool_name ?? payload?.toolName });
     return ALLOW;

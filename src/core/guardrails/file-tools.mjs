@@ -1,12 +1,12 @@
 // Require native edit/write tools for non-scratch file modifications.
-// ponytail: shell/source heuristics, not a sandbox. Hidden script writes/eval can
+// ponytail: shell/source heuristics, not a sandbox. Indirect imports/eval can
 // bypass this; unresolved paths and complex shell control flow stay conservative.
 // Upgrade to a shell AST if the remaining syntax limits become frequent.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { KIND } from "../normalize.mjs";
-import { splitCompound, stripPrefix, unwrapShellExecutor } from "../bash.mjs";
+import { splitCompound, stripPrefix, unwrapShellExecutor, extractPaths, looksLikeFile } from "../bash.mjs";
 
 export const BLOCK_REASON =
 	"harness-kit: blocked shell-based file modification. Use the native read tool first, " +
@@ -94,8 +94,46 @@ function sourceWritesWorkspace(source, cwd) {
 			.some((match) => /[wax+]/.test(restore(match[1], quoted)));
 }
 
-export function classifyBashCommand(command, cwd = process.cwd()) {
+const INTERPRETER = /^(?:python[0-9.]*|node|ruby|perl|deno|bun)$/;
+const SHELL = /^(?:bash|sh|zsh|dash|ksh|source|\.)$/;
+const SCRIPT_FILE = /\.(?:py|[cm]?js|ts|rb|pl|sh|bash|zsh)$/;
+
+// A scratch script is not a scratch-only effect. Check both staged source and
+// existing scripts (including ones created with native write in an earlier call).
+function scratchScriptReason(target, cwd, { depth, staged, source = null, interpreter = "", append = false }) {
+	if (target === "-" || !isScratch(target, cwd)) return null;
+	try {
+		const file = target.replace(/^\$(?:TMPDIR|\{TMPDIR\})/, process.env.TMPDIR || os.tmpdir());
+		const resolved = realDestination(path.isAbsolute(file) ? file : path.resolve(cwd, file));
+		const staging = source !== null;
+		if (!staging || append) {
+			let previous = staged.get(resolved);
+			if (previous === undefined) {
+				previous = "";
+				if (!staging || fs.existsSync(resolved)) {
+					// ponytail: inspect regular scripts up to 256 KiB and four shell layers;
+					// larger/recursive helpers need native edits, not unbounded hook IO.
+					const stat = fs.statSync(resolved);
+					if (!stat.isFile() || stat.size > 256 * 1024) return blockedWrite("uninspectable scratch script", target);
+					previous = fs.readFileSync(resolved, "utf8");
+				}
+			}
+			source = staging ? previous + source : previous;
+		}
+		if (staging) {
+			staged.set(resolved, source);
+			if (!SCRIPT_FILE.test(target)) return null; // Data until explicitly executed.
+		}
+		const shell = SHELL.test(interpreter) || (!interpreter &&
+			(/\.(?:sh|bash|zsh)$/.test(target) || /^#![^\n]*\b(?:bash|sh|zsh|dash|ksh)\b/.test(source)));
+		if (shell) return classifyBashCommand(source, cwd, depth + 1, staged);
+		return sourceWritesWorkspace(source, cwd) ? blockedWrite("scratch script write API", target) : null;
+	} catch { return blockedWrite("uninspectable scratch script", target); }
+}
+
+export function classifyBashCommand(command, cwd = process.cwd(), depth = 0, staged = new Map()) {
 	if (typeof command !== "string") return null;
+	if (depth >= 4) return blockedWrite("nested scratch script limit");
 	command = unwrapShellExecutor(command);
 	// Associate each heredoc with its own header, not every interpreter nearby.
 	const bodies = [];
@@ -140,10 +178,18 @@ export function classifyBashCommand(command, cwd = process.cwd()) {
 			if (!isScratch(target, directory) && !(buildTest && isBuildLog(target, directory))) {
 				return blockedWrite(`${head} redirect ${match[1]}`, target);
 			}
+			const heredoc = /<<HEREDOC(\d+)/.exec(sub);
+			if (head === "cat" && heredoc) {
+				const reason = scratchScriptReason(target, directory, {
+					depth, staged, source: bodies[Number(heredoc[1])] + "\n", append: match[1] === ">>",
+				});
+				if (reason) return reason;
+			}
 		}
 		const inPlace = ['sed', 'perl', 'ruby'].includes(head) && words.some((word) => /^-[a-zA-Z]*i|^--in-place/.test(word));
 		if (head === "tee" || head === "truncate") {
-			const operands = sub.replace(/\d*(?:>>|>\||>)(?:&[\d-]+|\s*[^\s;&|<>()]+)/g, " ")
+			const operands = sub.replace(/<<HEREDOC\d+/g, " ")
+				.replace(/\d*(?:>>|>\||>)(?:&[\d-]+|\s*[^\s;&|<>()]+)/g, " ")
 				.split(/\s+/).map((word) => restore(word, quoted));
 			if (operands[0] === "sudo") operands.shift();
 			const files = operands.slice(1).filter((word, i, rest) => word && !word.startsWith("-") &&
@@ -151,6 +197,16 @@ export function classifyBashCommand(command, cwd = process.cwd()) {
 			const testPipe = head === "tee" && parts[i - 1] === "|" && BUILD_TEST.test(stripPrefix(parts[i - 2] ?? ""));
 			const target = files.find((file) => !isScratch(file, directory) && !(testPipe && isBuildLog(file, directory)));
 			if (target) return blockedWrite(`${head} output`, target);
+			const heredoc = /<<HEREDOC(\d+)/.exec(sub);
+			if (head === "tee" && heredoc) {
+				for (const file of files) {
+					const reason = scratchScriptReason(file, directory, {
+						depth, staged, source: bodies[Number(heredoc[1])] + "\n",
+						append: words.some((word) => /^(?:-[a-zA-Z]*a|--append)$/.test(word)),
+					});
+					if (reason) return reason;
+				}
+			}
 		}
 		if (head === "dd") {
 			const output = words.slice(1).find((word) => word.startsWith("of=") && !isScratch(word.slice(3), directory));
@@ -169,7 +225,7 @@ export function classifyBashCommand(command, cwd = process.cwd()) {
 			const target = files.find((file) => !isScratch(file, directory));
 			if (!files.length || target) return blockedWrite(`${head} in-place edit`, target);
 		}
-		if (/^(?:python[0-9.]*|node|ruby|perl|deno|bun)$/.test(head)) {
+		if (INTERPRETER.test(head) || SHELL.test(head)) {
 			const heredoc = /<<HEREDOC(\d+)/.exec(sub);
 			const inline = /(?:^|\s)(?:-[a-zA-Z]*[cepE]|--eval|--command)\s+(\u0001\d+\u0001)/.exec(sub);
 			const hereString = /<<<\s*(\u0001\d+\u0001)/.exec(sub);
@@ -177,8 +233,54 @@ export function classifyBashCommand(command, cwd = process.cwd()) {
 			if (heredoc) source = bodies[Number(heredoc[1])];
 			else if (inline) source = restore(inline[1], quoted);
 			else if (hereString) source = restore(hereString[1], quoted);
-			if (source !== null && sourceWritesWorkspace(source, directory)) return blockedWrite(`${head} inline/heredoc write API`);
+			if (source !== null) {
+				if (SHELL.test(head)) {
+					const reason = classifyBashCommand(source, directory, depth + 1, staged);
+					if (reason) return reason;
+				} else if (sourceWritesWorkspace(source, directory)) return blockedWrite(`${head} inline/heredoc write API`);
+			} else {
+				// -m names a module, not a script. A lone - executes stdin, not
+				// the following data argument; a literal < file supplies that stdin.
+				const input = /(?<!<)<(?![<&])\s*([^\s;&|<>()]+)/.exec(sub);
+				const args = sub.replace(/\d*(?:<|>>|>\||>)(?:&[\d-]+|\s*[^\s;&|<>()]+)/g, " ")
+					.split(/\s+/).slice(1).map((word) => restore(word, quoted));
+				if (["deno", "bun"].includes(head) && args[0] === "run") args.shift();
+				let script;
+				let module = false;
+				for (let j = 0; j < args.length; j++) {
+					if (/^python/.test(head) && /^-m/.test(args[j])) { module = true; break; }
+					if (/^python/.test(head) && ["-W", "-X"].includes(args[j])) { j++; continue; }
+					if (args[j] && (!args[j].startsWith("-") || args[j] === "-")) { script = args[j]; break; }
+				}
+				if (!module && (!script || script === "-") && input) script = restore(input[1], quoted);
+				if (script) {
+					const reason = scratchScriptReason(script, directory, { depth, staged, interpreter: head });
+					if (reason) return reason;
+				}
+			}
+		} else if (SCRIPT_FILE.test(words[0] || "")) {
+			const reason = scratchScriptReason(words[0], directory, { depth, staged });
+			if (reason) return reason;
 		}
+	}
+	return null;
+}
+
+// Non-blocking nudge: a direct shell read of a workspace file (cat/head/tail/sed -n)
+// where the native read tool would let a later edit reuse the read.
+// ponytail: ignores `cd` (a relative path after `cd /tmp/x` still nudges) and
+// skips redirects/heredocs (writes are classified above). Upgrade if dogfood shows noise.
+const SHELL_READ = /^(?:cat|head|tail|sed\s+-n)\b/;
+export const READ_ADVICE = "harness-kit: for a workspace source file, prefer the native read tool " +
+	"(offset/limit for a line range) over shell cat/head/tail/sed -n; edits can reuse that read. " +
+	"This call was allowed.";
+
+export function advise(call, config) {
+	if (config?.guardrails?.fileTools?.enabled === false || call.kind !== KIND.SHELL) return null;
+	for (const part of splitCompound(unwrapShellExecutor(call.command ?? ""))) {
+		const sub = stripPrefix(part);
+		if (!SHELL_READ.test(sub) || /[<>]/.test(sub)) continue;
+		if (extractPaths(sub).some((file) => looksLikeFile(file) && !isScratch(file, call.cwd))) return READ_ADVICE;
 	}
 	return null;
 }

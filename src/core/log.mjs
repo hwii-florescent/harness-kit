@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const KIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 const HARNESSES = new Set(['claude', 'codex', 'pi', 'omp', 'tier-a', 'pi-file-tools']);
-const RULES = new Set(['secret', 'heavyPath', 'broadGlob', 'fileTools', 'none']);
+const RULES = new Set(['secret', 'heavyPath', 'broadGlob', 'fileTools', 'readNudge', 'none']);
 const DECISION_FILE = /^decisions-\d{4}-\d{2}-\d{2}\.jsonl$/;
 const MAX_DECISION_BYTES = 1024 * 1024;
 
@@ -37,9 +37,10 @@ export function logDecision(harness, verdict) {
   if (process.env.HK_NO_DECISION_LOG === '1' || !HARNESSES.has(harness)) return;
   try {
     const blocked = verdict?.blocked === true;
-    const guardrail = blocked ? verdict.guardrail : 'none';
+    const advised = !blocked && verdict?.guardrail === 'readNudge';
+    const guardrail = blocked || advised ? verdict.guardrail : 'none';
     if (!RULES.has(guardrail) || (blocked && guardrail === 'none')) return;
-    const row = JSON.stringify({ harness, outcome: blocked ? 'block' : 'allow', guardrail }) + '\n';
+    const row = JSON.stringify({ harness, outcome: blocked ? 'block' : advised ? 'advise' : 'allow', guardrail }) + '\n';
     const dir = logDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const today = new Date().toISOString().slice(0, 10);
@@ -69,8 +70,9 @@ export function decisionCounts() {
         try {
           const { harness, outcome, guardrail } = JSON.parse(line);
           if (!HARNESSES.has(harness) || !RULES.has(guardrail)
-            || !['allow', 'block'].includes(outcome)) continue;
-          if ((outcome === 'allow') !== (guardrail === 'none')) continue;
+            || !['allow', 'block', 'advise'].includes(outcome)) continue;
+          if ((outcome === 'allow') !== (guardrail === 'none')
+            || (outcome === 'advise') !== (guardrail === 'readNudge')) continue;
           const key = `${harness}/${guardrail}`;
           counts.set(key, (counts.get(key) ?? 0) + 1);
         } catch { /* A partial final append is not a decision. */ }

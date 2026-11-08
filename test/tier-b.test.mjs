@@ -47,7 +47,20 @@ for (const [name, extension] of [['pi', piExtension], ['omp', ompExtension]]) {
   describe(`tier B: ${name}`, () => {
     test('subscribes to the events it needs and nothing else', () => {
       const api = mount(extension);
-      assert.deepEqual(api.events().sort(), ['before_agent_start', 'tool_call']);
+      assert.deepEqual(api.events().sort(), ['before_agent_start', 'tool_call', 'tool_result']);
+    });
+
+    test('appends the read nudge to a shell read result, and only to that', () => {
+      const api = mount(extension);
+      const ctx = { cwd: '/harness-kit-non-scratch-fixture' };
+      const content = [{ type: 'text', text: 'file body' }];
+      const read = piPayload('bash', { command: 'sed -n 1,5p src/a.ts' });
+      assert.equal(api.emit('tool_call', read, ctx), undefined, 'the call itself is not blocked');
+      const patched = api.emit('tool_result', { ...read, content }, ctx);
+      assert.deepEqual(patched.content[0], content[0]);
+      assert.match(patched.content[1].text, /native read tool/);
+      assert.equal(api.emit('tool_result', { ...piPayload('bash', { command: 'npm test' }), content }, ctx), undefined);
+      assert.equal(api.emit('tool_result', { ...piPayload('read', { path: 'src/a.ts' }), content }, ctx), undefined);
     });
 
     test('blocks a secret read', () => {

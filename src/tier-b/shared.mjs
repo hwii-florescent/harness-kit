@@ -34,6 +34,21 @@ export function install(pi, { harness = 'pi' } = {}) {
     return undefined; // allow
   });
 
+  // Non-blocking nudge. Pi has no per-call context channel before execution, so
+  // append the advice to the finished result (stateless: re-derived from the input;
+  // logged once, in tool_call).
+  pi.on('tool_result', (event, ctx) => {
+    try {
+      const advice = checkTool({ toolName: event.toolName, input: event.input }, { cwd: ctx?.cwd }).advice;
+      if (advice && Array.isArray(event.content)) {
+        return { content: [...event.content, { type: 'text', text: `\n${advice}` }] };
+      }
+    } catch (error) {
+      logCrash(`tier-b/${harness}/tool_result`, error, { tool: event?.toolName });
+    }
+    return undefined;
+  });
+
   // Context injection. Pi's analogue of Claude Code's UserPromptSubmit.
   pi.on('before_agent_start', (event, ctx) => {
     try {

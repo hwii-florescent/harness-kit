@@ -28,7 +28,7 @@ describe('cross-harness parity', () => {
     ['listHeavyDir', true, 'heavyPath'],
     ['buildCommand', false, null],
     ['shellWrite', true, 'fileTools'],
-    ['shellRead', false, null],
+    ['shellRead', false, 'readNudge'],
     ['scratchRead', false, null],
     ['scratchWrite', false, null],
     ['broadGlob', true, 'broadGlob'],
